@@ -50,8 +50,11 @@ local function save_records()
   return true
 end
 
-function GetFirstPlayed(args)
-  local app_id = tostring(args and args.app_id or "")
+function GetFirstPlayed(app_id)
+  if type(app_id) == "table" then
+    app_id = app_id.app_id
+  end
+  app_id = tostring(app_id or "")
   if app_id == "" then
     return json.encode({ success = false, error = "missing app_id" })
   end
@@ -64,14 +67,19 @@ function GetFirstPlayed(args)
   return json.encode({ success = true, found = true, data = entry })
 end
 
-function RecordFirstPlayed(args)
-  local app_id = tostring(args and args.app_id or "")
+function RecordFirstPlayed(app_id, source, timestamp)
+  if type(app_id) == "table" then
+    timestamp = app_id.timestamp
+    source = app_id.source
+    app_id = app_id.app_id
+  end
+  app_id = tostring(app_id or "")
   if app_id == "" then
     return json.encode({ success = false, error = "missing app_id" })
   end
 
-  local candidate_ts = tonumber(args and args.timestamp or 0) or 0
-  local source = tostring(args and args.source or "last_played")
+  local candidate_ts = tonumber(timestamp or 0) or 0
+  source = tostring(source or "last_played")
   if candidate_ts <= 0 then
     candidate_ts = os.time()
     source = "first_seen"

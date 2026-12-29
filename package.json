@@ -1,0 +1,10 @@
+{
+  "name": "first-played",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Millennium plugin that tracks and displays the earliest known play date for each Steam game",
+  "license": "MIT",
+  "scripts": {
+    "build": "node --check .millennium/Dist/index.js"
+  }
+}

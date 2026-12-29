@@ -22,35 +22,90 @@ function InitializePlugins() {
 
 InitializePlugins();
 
-const __call_server_method__ = (method, args) => Millennium.callServerMethod(pluginName, method, args);
-function __wrapped_callable__(name) {
-  return MILLENNIUM_API.callable(__call_server_method__, name);
+async function callBackend(method, data) {
+  const raw = await Millennium.callServerMethod(pluginName, method, {
+    payload: JSON.stringify(data || {}),
+  });
+  return typeof raw === "string" && raw.length > 0 ? JSON.parse(raw) : null;
 }
 
 const PluginEntryPointMain = function () {
   return (function (exports, jsx, React, api) {
     "use strict";
 
-    const GetFirstPlayed = __wrapped_callable__("GetFirstPlayed");
-    const RecordFirstPlayed = __wrapped_callable__("RecordFirstPlayed");
-    const GetStats = __wrapped_callable__("GetStats");
-    const ClearRecords = __wrapped_callable__("ClearRecords");
-
-    const BADGE_ID = "first-played-badge";
+    const STAT_ATTR = "data-first-played";
+    const FALLBACK_BADGE_ID = "first-played-hero-badge";
     const STYLE_ID = "first-played-styles";
-    const CONTAINER_SELECTOR = ".NZMJ6g2iVnFsOOp-lDmIP";
+    const FORMAT_STORAGE_KEY = "millennium.firstPlayed.dateFormat";
+    const HERO_FALLBACK_SELECTOR = ".NZMJ6g2iVnFsOOp-lDmIP";
 
+    const CALENDAR_SVG = `
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="18" rx="2.5"></rect>
+        <line x1="16" y1="2" x2="16" y2="6"></line>
+        <line x1="8" y1="2" x2="8" y2="6"></line>
+        <line x1="3" y1="10" x2="21" y2="10"></line>
+      </svg>
+    `;
+
+    let statClasses = null;
+    let heroClasses = null;
+    let activeDoc = null;
     let currentAppId = null;
-    let inFlightAppId = null;
-    let lastResult = null;
-    let pollTimer = null;
+    let cachedState = null; // { appId, found, timestamp, source }
+    let navSeq = 0;
+    let unlistenHistory = null;
+    let heartbeatTimer = null;
+    let pendingTimers = [];
 
-    function formatDateBR(unixSeconds) {
+    function resolveSteamClasses() {
+      if (!statClasses && typeof api.findClassModule === "function") {
+        try {
+          statClasses = api.findClassModule((m) => m && m.GameStat && m.GameStatsSection && m.PlayBarLabel) || null;
+        } catch {
+          statClasses = null;
+        }
+      }
+      if (!heroClasses && typeof api.findClassModule === "function") {
+        try {
+          heroClasses = api.findClassModule((m) => m && m.TopCapsule && m.HeaderBackgroundImage) || null;
+        } catch {
+          heroClasses = null;
+        }
+      }
+    }
+
+    function getDateFormat() {
+      try {
+        return window.localStorage?.getItem(FORMAT_STORAGE_KEY) || "dd/mm/yyyy";
+      } catch {
+        return "dd/mm/yyyy";
+      }
+    }
+
+    function setDateFormat(fmt) {
+      try {
+        window.localStorage?.setItem(FORMAT_STORAGE_KEY, fmt);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    function formatDate(unixSeconds) {
       if (!unixSeconds || unixSeconds <= 0) return null;
       const d = new Date(unixSeconds * 1000);
       const day = String(d.getDate()).padStart(2, "0");
       const month = String(d.getMonth() + 1).padStart(2, "0");
       const year = d.getFullYear();
+      const fmt = getDateFormat();
+      if (fmt === "yyyy-mm-dd") return `${year}-${month}-${day}`;
+      if (fmt === "locale") {
+        try {
+          return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "2-digit" });
+        } catch {
+          return `${day}/${month}/${year}`;
+        }
+      }
       return `${day}/${month}/${year}`;
     }
 
@@ -59,63 +114,145 @@ const PluginEntryPointMain = function () {
       const style = doc.createElement("style");
       style.id = STYLE_ID;
       style.textContent = `
-        #${BADGE_ID} {
-          position: absolute;
-          left: 16px;
-          bottom: 14px;
-          z-index: 95;
-          display: inline-flex;
+        [${STAT_ATTR}] .fp-icon-wrap {
+          display: flex;
           align-items: center;
-          gap: 8px;
-          padding: 6px 12px;
-          border-radius: 6px;
-          background: var(--gr-surface-2, rgba(29, 32, 33, 0.88));
+          justify-content: center;
+          color: var(--gr-text-2, #d5c4a1);
+        }
+        #${FALLBACK_BADGE_ID} {
+          position: absolute;
+          left: 0;
+          bottom: 0;
+          margin: 16px 24px 12px;
+          z-index: 6;
+          display: inline-flex;
+          flex-direction: column;
+          padding: 7px 14px;
+          border-radius: var(--gr-radius-12, 12px);
           border: 1px solid var(--gr-border, #504945);
+          background: color-mix(in srgb, var(--gr-surface-2, #32302f) 92%, transparent);
           color: var(--gr-text, #ebdbb2);
-          font-size: 12px;
-          line-height: 1.2;
-          backdrop-filter: blur(6px);
-          pointer-events: none;
+          pointer-events: auto;
         }
-        #${BADGE_ID} .fp-label {
+        #${FALLBACK_BADGE_ID} .fp-lbl {
           color: var(--gr-text-3, #a89984);
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-          font-size: 10px;
-          font-weight: 600;
+          font-size: 11px;
+          font-weight: 500;
+          line-height: 16px;
         }
-        #${BADGE_ID} .fp-date {
-          color: var(--gr-accent, #d79921);
-          font-weight: 700;
+        #${FALLBACK_BADGE_ID} .fp-val {
+          color: var(--gr-text, #ebdbb2);
+          font-size: 13px;
+          font-weight: 400;
+          line-height: 18px;
           font-variant-numeric: tabular-nums;
         }
       `;
-      doc.head.appendChild(style);
+      (doc.head || doc.documentElement).appendChild(style);
     }
 
-    function removeBadge(doc) {
-      doc.getElementById(BADGE_ID)?.remove();
+    function clearMounted(doc) {
+      if (!doc) return;
+      doc.querySelectorAll(`[${STAT_ATTR}]`).forEach((el) => el.remove());
+      doc.getElementById(FALLBACK_BADGE_ID)?.remove();
     }
 
-    function renderBadge(doc, container, timestamp, source) {
-      removeBadge(doc);
-      if (!container || !timestamp) return;
-      const formatted = formatDateBR(timestamp);
-      if (!formatted) return;
+    function sourceTooltip(source) {
+      if (source === "achievement") return "Earliest unlocked Steam achievement";
+      if (source === "last_played") return "Earliest recorded Steam play session";
+      return "First recorded play date";
+    }
+
+    function mountDisplay(doc, appId, timestamp, source) {
+      if (!doc || !timestamp) return false;
+      const formatted = formatDate(timestamp);
+      if (!formatted) return false;
+
+      resolveSteamClasses();
+      ensureStyles(doc);
+
+      if (statClasses?.GameStatsSection && statClasses?.GameStat) {
+        const sections = doc.querySelectorAll(`.${statClasses.GameStatsSection}`);
+        if (sections.length > 0) {
+          doc.getElementById(FALLBACK_BADGE_ID)?.remove();
+          const tip = sourceTooltip(source);
+
+          sections.forEach((section) => {
+            const existing = section.querySelector(`[${STAT_ATTR}]`);
+            if (existing && existing.getAttribute(STAT_ATTR) === String(appId) && existing.dataset.fpFormatted === formatted) {
+              return;
+            }
+            existing?.remove();
+
+            const stat = doc.createElement("div");
+            stat.setAttribute(STAT_ATTR, String(appId));
+            stat.dataset.fpFormatted = formatted;
+            stat.className = `${statClasses.GameStat} Panel`;
+            stat.title = tip;
+
+            const iconDiv = doc.createElement("div");
+            iconDiv.className = `${statClasses.GameStatIcon || ""} fp-icon-wrap`.trim();
+            iconDiv.innerHTML = CALENDAR_SVG;
+
+            const rightDiv = doc.createElement("div");
+            rightDiv.className = statClasses.GameStatRight || "";
+
+            const labelDiv = doc.createElement("div");
+            labelDiv.className = statClasses.PlayBarLabel || "";
+            labelDiv.textContent = "First Played";
+
+            const valDiv = doc.createElement("div");
+            valDiv.className = `${statClasses.PlayBarDetailLabel || ""} ${statClasses.LastPlayedInfo || ""}`.trim();
+            valDiv.textContent = formatted;
+
+            rightDiv.appendChild(labelDiv);
+            rightDiv.appendChild(valDiv);
+            stat.appendChild(iconDiv);
+            stat.appendChild(rightDiv);
+
+            const anchor = statClasses.LastPlayed ? section.querySelector(`.${statClasses.LastPlayed}`) : null;
+            if (anchor && anchor.parentNode === section) {
+              anchor.after(stat);
+            } else {
+              section.appendChild(stat);
+            }
+          });
+          return true;
+        }
+      }
+
+      const heroSel = heroClasses?.TopCapsule ? `.${heroClasses.TopCapsule}` : HERO_FALLBACK_SELECTOR;
+      const hero = doc.querySelector(heroSel);
+      if (!hero) return false;
+
+      const existingHero = doc.getElementById(FALLBACK_BADGE_ID);
+      if (existingHero && existingHero.dataset.fpApp === String(appId) && existingHero.dataset.fpFormatted === formatted) {
+        return true;
+      }
+      existingHero?.remove();
 
       const badge = doc.createElement("div");
-      badge.id = BADGE_ID;
-      badge.title = source === "achievement"
-        ? "Earliest unlocked achievement date"
-        : source === "last_played"
-          ? "Earliest known play date recorded by First Played"
-          : "First time this game was seen played";
-      badge.innerHTML = `<span class="fp-label">First Played</span><span class="fp-date">${formatted}</span>`;
+      badge.id = FALLBACK_BADGE_ID;
+      badge.dataset.fpApp = String(appId);
+      badge.dataset.fpFormatted = formatted;
+      badge.title = sourceTooltip(source);
+      badge.innerHTML = `<span class="fp-lbl">First Played</span><span class="fp-val">${formatted}</span>`;
+      hero.appendChild(badge);
+      return true;
+    }
 
-      if (getComputedStyle(container).position === "static") {
-        container.style.position = "relative";
-      }
-      container.appendChild(badge);
+    function getMainHistory() {
+      return window.SteamUIStore?.WindowStore?.MainWindowInstance?.m_history || null;
+    }
+
+    function detectAppIdFromRoute() {
+      const pathname =
+        getMainHistory()?.location?.pathname ||
+        window.MainWindowBrowserManager?.m_lastLocation?.pathname ||
+        "";
+      const m = pathname.match(/\/app\/(\d+)/);
+      return m ? parseInt(m[1], 10) : null;
     }
 
     async function getEarliestAchievementTimestamp(appId) {
@@ -137,49 +274,60 @@ const PluginEntryPointMain = function () {
       }
     }
 
-    function getActiveApp(doc) {
-      const path = window.MainWindowBrowserManager?.m_lastLocation?.pathname;
-      if (!path) return null;
-      const match = path.match(/\/app\/(\d+)/);
-      if (!match) return null;
-      const appId = parseInt(match[1], 10);
-      const container = doc.querySelector(CONTAINER_SELECTOR);
-      if (!container) return null;
-      return { appId, container };
+    function clearPendingTimers() {
+      while (pendingTimers.length > 0) {
+        clearTimeout(pendingTimers.pop());
+      }
     }
 
-    async function updateForDocument(doc) {
-      const active = getActiveApp(doc);
-      if (!active) {
-        currentAppId = null;
-        lastResult = null;
-        return;
+    function scheduleRemountChecks(doc, seq) {
+      clearPendingTimers();
+      for (const delay of [60, 220, 600]) {
+        pendingTimers.push(setTimeout(() => {
+          if (seq !== navSeq || !cachedState?.found) return;
+          if (detectAppIdFromRoute() !== cachedState.appId) return;
+          mountDisplay(doc, cachedState.appId, cachedState.timestamp, cachedState.source);
+        }, delay));
       }
+    }
 
-      const { appId, container } = active;
-      if (appId === currentAppId) {
-        if (lastResult && !doc.getElementById(BADGE_ID)) {
-          renderBadge(doc, container, lastResult.timestamp, lastResult.source);
+    async function onRouteOrHeartbeat(doc, forceFetch = false) {
+      if (!doc?.body) return;
+      const appId = detectAppIdFromRoute();
+      if (!appId) {
+        if (currentAppId !== null) {
+          currentAppId = null;
+          cachedState = null;
+          clearPendingTimers();
+          clearMounted(doc);
         }
         return;
       }
-      if (inFlightAppId === appId) {
+
+      if (!forceFetch && appId === currentAppId && cachedState?.appId === appId) {
+        if (cachedState.found) {
+          const mounted = doc.querySelector(`[${STAT_ATTR}="${appId}"]`) || doc.getElementById(FALLBACK_BADGE_ID);
+          if (!mounted) {
+            mountDisplay(doc, appId, cachedState.timestamp, cachedState.source);
+          }
+        }
         return;
       }
 
-      inFlightAppId = appId;
+      const seq = ++navSeq;
       currentAppId = appId;
-      lastResult = null;
-      removeBadge(doc);
+      cachedState = null;
+      clearPendingTimers();
+      clearMounted(doc);
 
       try {
         const overview = window.appStore?.GetAppOverviewByAppID?.(appId);
         const lastPlayed = overview?.rt_last_time_played || 0;
         const earliestAch = await getEarliestAchievementTimestamp(appId);
+        if (seq !== navSeq) return;
 
         let candidateTs = 0;
         let candidateSource = "last_played";
-
         if (earliestAch > 0 && (lastPlayed <= 0 || earliestAch < lastPlayed)) {
           candidateTs = earliestAch;
           candidateSource = "achievement";
@@ -188,51 +336,108 @@ const PluginEntryPointMain = function () {
           candidateSource = "last_played";
         }
 
-        let timestamp = null;
-        let source = candidateSource;
+        const res = await callBackend("SyncFirstPlayed", {
+          app_id: String(appId),
+          timestamp: candidateTs,
+          source: candidateSource,
+        });
+        if (seq !== navSeq) return;
 
-        if (candidateTs > 0) {
-          const resRaw = await RecordFirstPlayed({
-            app_id: String(appId),
-            timestamp: candidateTs,
-            source: candidateSource,
-          });
-          const res = resRaw ? JSON.parse(resRaw) : null;
-          if (res?.success && res?.data?.timestamp) {
-            timestamp = res.data.timestamp;
-            source = res.data.source || candidateSource;
-          }
+        if (res?.success && res?.found && res?.data?.timestamp) {
+          cachedState = {
+            appId,
+            found: true,
+            timestamp: res.data.timestamp,
+            source: res.data.source || candidateSource,
+          };
+          mountDisplay(doc, appId, cachedState.timestamp, cachedState.source);
+          scheduleRemountChecks(doc, seq);
         } else {
-          const resRaw = await GetFirstPlayed({ app_id: String(appId) });
-          const res = resRaw ? JSON.parse(resRaw) : null;
-          if (res?.success && res?.found && res?.data?.timestamp) {
-            timestamp = res.data.timestamp;
-            source = res.data.source || "last_played";
-          }
-        }
-
-        if (currentAppId === appId && timestamp) {
-          lastResult = { timestamp, source };
-          renderBadge(doc, container, timestamp, source);
+          cachedState = { appId, found: false };
         }
       } catch (err) {
         console.error("[First Played]", err);
-      } finally {
-        if (inFlightAppId === appId) inFlightAppId = null;
       }
+    }
+
+    function attachRouterAndHeartbeat(doc) {
+      activeDoc = doc;
+      if (unlistenHistory) {
+        try { unlistenHistory(); } catch {}
+        unlistenHistory = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      clearPendingTimers();
+
+      const tryBindHistory = () => {
+        if (unlistenHistory) return true;
+        const hist = getMainHistory();
+        if (hist && typeof hist.listen === "function") {
+          unlistenHistory = hist.listen(() => {
+            onRouteOrHeartbeat(doc, false);
+          });
+          return true;
+        }
+        return false;
+      };
+
+      tryBindHistory();
+      heartbeatTimer = setInterval(() => {
+        tryBindHistory();
+        onRouteOrHeartbeat(doc, false);
+      }, 1500);
+
+      onRouteOrHeartbeat(doc, true);
     }
 
     const SettingsPanel = () => {
       const [status, setStatus] = React.useState("");
-      return jsx.jsxs(jsx.Fragment, {
+      const [fmt, setFmt] = React.useState(getDateFormat());
+
+      const selectStyle = {
+        padding: "5px 8px",
+        borderRadius: "4px",
+        border: "1px solid var(--gr-border, #504945)",
+        background: "var(--gr-bg, #1d2021)",
+        color: "var(--gr-text, #ebdbb2)",
+        fontSize: "12px",
+      };
+
+      return jsx.jsxs("div", {
+        style: { width: "100%", maxWidth: "100%", boxSizing: "border-box", overflow: "hidden" },
         children: [
           jsx.jsx("div", {
             style: { fontSize: "16px", fontWeight: "bold", textTransform: "uppercase", letterSpacing: "1px" },
             children: "First Played",
           }),
           jsx.jsx("div", {
-            style: { fontSize: "12px", color: "#a89984", padding: "6px 0 12px" },
-            children: "Records the earliest known play date (dd/MM/yyyy) for each Steam game as you open it in your library.",
+            style: { fontSize: "12px", color: "var(--gr-text-3, #a89984)", padding: "6px 0 12px", lineHeight: "1.4", overflowWrap: "anywhere" },
+            children: "Displays each game's earliest known play date inside the Library Play Bar using unlocked achievement timestamps and play session history.",
+          }),
+          jsx.jsx(api.Field, {
+            label: "Date Format",
+            bottomSeparator: "standard",
+            children: jsx.jsx("select", {
+              value: fmt,
+              style: selectStyle,
+              onChange: (e) => {
+                const next = e.target.value;
+                setFmt(next);
+                setDateFormat(next);
+                if (activeDoc && cachedState?.found) {
+                  clearMounted(activeDoc);
+                  mountDisplay(activeDoc, cachedState.appId, cachedState.timestamp, cachedState.source);
+                }
+              },
+              children: [
+                jsx.jsx("option", { value: "dd/mm/yyyy", children: "DD/MM/YYYY" }, "dd/mm/yyyy"),
+                jsx.jsx("option", { value: "yyyy-mm-dd", children: "YYYY-MM-DD (ISO)" }, "yyyy-mm-dd"),
+                jsx.jsx("option", { value: "locale", children: "System Locale" }, "locale"),
+              ],
+            }),
           }),
           jsx.jsx(api.Field, {
             label: "Tracked Games",
@@ -240,16 +445,16 @@ const PluginEntryPointMain = function () {
             children: jsx.jsx(api.DialogButton, {
               onClick: async () => {
                 try {
-                  const raw = await GetStats();
-                  const data = raw ? JSON.parse(raw) : null;
+                  const data = await callBackend("GetStats");
                   if (!data?.success) return setStatus("Could not read stats.");
-                  const earliest = data.earliest ? `, earliest ${formatDateBR(data.earliest)}` : "";
-                  setStatus(`${data.count} game(s) tracked${earliest}`);
+                  const earliest = data.earliest ? `, earliest ${formatDate(data.earliest)}` : "";
+                  const ach = data.achievementCount ? ` (${data.achievementCount} from achievements)` : "";
+                  setStatus(`${data.count} game(s) tracked${ach}${earliest}.`);
                 } catch {
                   setStatus("Could not read stats.");
                 }
               },
-              style: { padding: "4px 12px" },
+              style: { padding: "4px 12px", whiteSpace: "nowrap" },
               children: "View Stats",
             }),
           }),
@@ -259,17 +464,22 @@ const PluginEntryPointMain = function () {
             children: jsx.jsx(api.DialogButton, {
               onClick: async () => {
                 try {
-                  await ClearRecords();
-                  setStatus("All First Played records cleared.");
+                  await callBackend("ClearRecords");
+                  cachedState = null;
+                  if (activeDoc) clearMounted(activeDoc);
+                  setStatus("All saved First Played records cleared.");
                 } catch {
                   setStatus("Failed to clear records.");
                 }
               },
-              style: { padding: "4px 12px" },
+              style: { padding: "4px 12px", whiteSpace: "nowrap" },
               children: "Clear",
             }),
           }),
-          status && jsx.jsx("div", { style: { fontSize: "12px", color: "var(--gr-text-3, #a89984)", paddingTop: "8px", lineHeight: "1.4", overflowWrap: "anywhere" }, children: status }),
+          status && jsx.jsx("div", {
+            style: { fontSize: "12px", color: "var(--gr-text-2, #d5c4a1)", paddingTop: "8px", lineHeight: "1.4", overflowWrap: "anywhere" },
+            children: status,
+          }),
         ],
       });
     };
@@ -277,13 +487,10 @@ const PluginEntryPointMain = function () {
     const plugin = api.definePlugin(() => {
       api.Millennium.AddWindowCreateHook?.((ctx) => {
         if (!ctx.m_strName?.startsWith("SP ")) return;
+        if (ctx.m_strName.includes("BPM")) return;
         const doc = ctx.m_popup?.document;
         if (!doc?.body) return;
-
-        ensureStyles(doc);
-        if (pollTimer) clearInterval(pollTimer);
-        pollTimer = setInterval(() => updateForDocument(doc), 500);
-        updateForDocument(doc);
+        attachRouterAndHeartbeat(doc);
       });
 
       return {

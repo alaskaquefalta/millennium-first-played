@@ -4,8 +4,28 @@ local utils = require("utils")
 local logger = require("logger")
 local millennium = require("millennium")
 
-local DATA_PATH = fs.parent_path(utils.get_backend_path()) .. "/first_played.json"
+local PLUGIN_DIR = fs.parent_path(utils.get_backend_path())
+local DATA_PATH = PLUGIN_DIR .. "/first_played.json"
 local records = {}
+
+local function decode_payload(payload)
+  if type(payload) == "table" then
+    if type(payload.payload) == "string" then
+      local ok, parsed = pcall(json.decode, payload.payload)
+      if ok and type(parsed) == "table" then
+        return parsed
+      end
+    end
+    return payload
+  end
+  if type(payload) == "string" and payload ~= "" then
+    local ok, parsed = pcall(json.decode, payload)
+    if ok and type(parsed) == "table" then
+      return parsed
+    end
+  end
+  return {}
+end
 
 local function load_records()
   if not fs.exists(DATA_PATH) then
@@ -23,7 +43,7 @@ local function load_records()
   if ok and type(parsed) == "table" then
     records = parsed
   else
-    logger:error("Failed to parse first_played.json, starting fresh")
+    logger:error("Failed to parse first_played.json, starting with empty table")
     records = {}
   end
 end
@@ -50,13 +70,28 @@ local function save_records()
   return true
 end
 
-function GetFirstPlayed(app_id)
-  if type(app_id) == "table" then
-    app_id = app_id.app_id
-  end
-  app_id = tostring(app_id or "")
+function SyncFirstPlayed(payload)
+  local args = decode_payload(payload)
+  local app_id = tostring(args.app_id or ""):match("^%s*(.-)%s*$")
   if app_id == "" then
-    return json.encode({ success = false, error = "missing app_id" })
+    return json.encode({ success = false, error = "missing_app_id" })
+  end
+
+  local candidate_ts = tonumber(args.timestamp or 0) or 0
+  local source = tostring(args.source or "last_played")
+
+  if candidate_ts > 0 then
+    local existing = records[app_id]
+    if not existing or not existing.timestamp or candidate_ts < existing.timestamp then
+      records[app_id] = {
+        timestamp = math.floor(candidate_ts),
+        source = source
+      }
+      save_records()
+    elseif existing.timestamp == math.floor(candidate_ts) and source == "achievement" and existing.source ~= "achievement" then
+      records[app_id].source = "achievement"
+      save_records()
+    end
   end
 
   local entry = records[app_id]
@@ -67,46 +102,42 @@ function GetFirstPlayed(app_id)
   return json.encode({ success = true, found = true, data = entry })
 end
 
-function RecordFirstPlayed(app_id, source, timestamp)
-  if type(app_id) == "table" then
-    timestamp = app_id.timestamp
-    source = app_id.source
-    app_id = app_id.app_id
-  end
-  app_id = tostring(app_id or "")
+function GetFirstPlayed(payload)
+  local args = decode_payload(payload)
+  local app_id = tostring(args.app_id or ""):match("^%s*(.-)%s*$")
   if app_id == "" then
-    return json.encode({ success = false, error = "missing app_id" })
+    return json.encode({ success = false, error = "missing_app_id" })
   end
 
-  local candidate_ts = tonumber(timestamp or 0) or 0
-  source = tostring(source or "last_played")
-  if candidate_ts <= 0 then
-    candidate_ts = os.time()
-    source = "first_seen"
+  local entry = records[app_id]
+  if not entry then
+    return json.encode({ success = true, found = false })
   end
 
-  local existing = records[app_id]
-  if not existing or (existing.timestamp and candidate_ts < existing.timestamp) then
-    records[app_id] = {
-      timestamp = math.floor(candidate_ts),
-      source = source
-    }
-    save_records()
-  end
-
-  return json.encode({ success = true, data = records[app_id] })
+  return json.encode({ success = true, found = true, data = entry })
 end
 
 function GetStats()
   local count = 0
+  local ach_count = 0
   local earliest = nil
   for _, entry in pairs(records) do
-    count = count + 1
-    if entry.timestamp and (not earliest or entry.timestamp < earliest) then
-      earliest = entry.timestamp
+    if type(entry) == "table" and entry.timestamp then
+      count = count + 1
+      if entry.source == "achievement" then
+        ach_count = ach_count + 1
+      end
+      if not earliest or entry.timestamp < earliest then
+        earliest = entry.timestamp
+      end
     end
   end
-  return json.encode({ success = true, count = count, earliest = earliest })
+  return json.encode({
+    success = true,
+    count = count,
+    achievementCount = ach_count,
+    earliest = earliest
+  })
 end
 
 function ClearRecords()

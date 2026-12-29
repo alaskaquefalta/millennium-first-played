@@ -155,7 +155,7 @@ const PluginEntryPointMain = function () {
           display: flex;
           align-items: center;
           justify-content: center;
-          color: var(--gr-text-2, #d5c4a1);
+          color: var(--gr-text-2, #c6d4df);
         }
         ${layoutRules}
         #${FALLBACK_BADGE_ID} {
@@ -172,9 +172,9 @@ const PluginEntryPointMain = function () {
           gap: 10px;
           padding: 7px 14px;
           border-radius: var(--gr-radius-12, 12px);
-          border: 1px solid var(--gr-border, #504945);
-          background: color-mix(in srgb, var(--gr-surface-2, #32302f) 92%, transparent);
-          color: var(--gr-text, #ebdbb2);
+          border: 1px solid var(--gr-border, rgba(255, 255, 255, 0.14));
+          background: color-mix(in srgb, var(--gr-surface-2, #171d25) 92%, transparent);
+          color: var(--gr-text, #dcdedf);
           pointer-events: auto;
           font-family: inherit;
         }
@@ -182,7 +182,7 @@ const PluginEntryPointMain = function () {
           display: flex;
           align-items: center;
           justify-content: center;
-          color: var(--gr-text-2, #d5c4a1);
+          color: var(--gr-text-2, #c6d4df);
           flex-shrink: 0;
         }
         #${FALLBACK_BADGE_ID} .fp-hero-text {
@@ -190,13 +190,13 @@ const PluginEntryPointMain = function () {
           flex-direction: column;
         }
         #${FALLBACK_BADGE_ID} .fp-lbl {
-          color: var(--gr-text-3, #a89984);
+          color: var(--gr-text-3, #8f98a0);
           font-size: 11px;
           font-weight: 500;
           line-height: 16px;
         }
         #${FALLBACK_BADGE_ID} .fp-val {
-          color: var(--gr-text, #ebdbb2);
+          color: var(--gr-text, #dcdedf);
           font-size: 13px;
           font-weight: 400;
           line-height: 18px;
@@ -577,11 +577,15 @@ const PluginEntryPointMain = function () {
       const [fmt, setFmt] = React.useState(getDateFormat());
 
       const selectStyle = {
+        width: "100%",
+        maxWidth: "180px",
+        minWidth: 0,
+        boxSizing: "border-box",
         padding: "5px 8px",
         borderRadius: "4px",
-        border: "1px solid var(--gr-border, #504945)",
-        background: "var(--gr-bg, #1d2021)",
-        color: "var(--gr-text, #ebdbb2)",
+        border: "1px solid var(--gr-border, rgba(255, 255, 255, 0.16))",
+        background: "var(--gr-bg, #171d25)",
+        color: "var(--gr-text, #dcdedf)",
         fontSize: "12px",
       };
 
@@ -593,7 +597,7 @@ const PluginEntryPointMain = function () {
             children: "First Played",
           }),
           jsx.jsx("div", {
-            style: { fontSize: "12px", color: "var(--gr-text-3, #a89984)", padding: "6px 0 12px", lineHeight: "1.4", overflowWrap: "anywhere" },
+            style: { fontSize: "12px", color: "var(--gr-text-3, #8f98a0)", padding: "6px 0 12px", lineHeight: "1.4", overflowWrap: "anywhere" },
             children: "Displays each game's earliest known play date inside the Library Play Bar using unlocked achievement timestamps and play session history.",
           }),
           jsx.jsx(api.Field, {
@@ -658,7 +662,7 @@ const PluginEntryPointMain = function () {
             }),
           }),
           status && jsx.jsx("div", {
-            style: { fontSize: "12px", color: "var(--gr-text-2, #d5c4a1)", paddingTop: "8px", lineHeight: "1.4", overflowWrap: "anywhere" },
+            style: { fontSize: "12px", color: "var(--gr-text-2, #c6d4df)", paddingTop: "8px", lineHeight: "1.4", overflowWrap: "anywhere" },
             children: status,
           }),
         ],

@@ -38,6 +38,9 @@ const PluginEntryPointMain = function () {
     const STYLE_ID = "first-played-styles";
     const FORMAT_STORAGE_KEY = "millennium.firstPlayed.dateFormat";
     const HERO_FALLBACK_SELECTOR = ".NZMJ6g2iVnFsOOp-lDmIP";
+    // Mount natively inside the Play Bar (GameStatsSection) only.
+    const USE_PLAY_BAR_MOUNT = true;
+    const USE_HERO_FALLBACK = false;
 
     const CALENDAR_SVG = `
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -112,30 +115,79 @@ const PluginEntryPointMain = function () {
     }
 
     function ensureStyles(doc) {
-      if (doc.getElementById(STYLE_ID)) return;
-      const style = doc.createElement("style");
-      style.id = STYLE_ID;
-      style.textContent = `
+      const sectionClass = USE_PLAY_BAR_MOUNT ? statClasses?.GameStatsSection : null;
+      const statClass = statClasses?.GameStat || "";
+      const iconClass = statClasses?.GameStatIcon || "";
+      const layoutRules = sectionClass ? `
+        .${sectionClass}:has([${STAT_ATTR}]) {
+          flex-wrap: nowrap !important;
+          min-width: 0;
+        }
+        .${sectionClass}[data-fp-compact="1"] {
+          gap: 4px !important;
+        }
+        .${sectionClass}[data-fp-compact="1"] ${statClass ? `.${statClass}` : "> *"} {
+          margin-inline: 0 !important;
+          padding-inline: 4px !important;
+          flex-shrink: 0 !important;
+          white-space: nowrap !important;
+        }
+        .${sectionClass}[data-fp-compact="1"] ${statClass ? `.${statClass}` : "> *"} div,
+        .${sectionClass}[data-fp-compact="1"] ${statClass ? `.${statClass}` : "> *"} span {
+          white-space: nowrap !important;
+        }
+        .${sectionClass}[data-fp-compact="1"] [${STAT_ATTR}] .fp-icon-wrap,
+        .${sectionClass}[data-fp-compact="1"] ${statClass ? `.${statClass}` : "> *"} ${iconClass ? `.${iconClass}` : ".fp-icon-wrap"},
+        .${sectionClass}:has(> :nth-child(6)) [${STAT_ATTR}] .fp-icon-wrap {
+          display: none !important;
+        }
+        .${sectionClass}[data-fp-compact="1"] [${STAT_ATTR}],
+        .${sectionClass}:has(> :nth-child(6)) [${STAT_ATTR}] {
+          margin-inline: 0 !important;
+          padding-inline: 4px !important;
+        }
+      ` : "";
+      const nextCss = `
+        [${STAT_ATTR}] {
+          flex-shrink: 0;
+        }
         [${STAT_ATTR}] .fp-icon-wrap {
           display: flex;
           align-items: center;
           justify-content: center;
           color: var(--gr-text-2, #d5c4a1);
         }
+        ${layoutRules}
         #${FALLBACK_BADGE_ID} {
           position: absolute;
           left: 0;
           bottom: 0;
+          top: auto;
+          right: auto;
+          width: fit-content;
           margin: 16px 24px 12px;
           z-index: 6;
           display: inline-flex;
-          flex-direction: column;
+          align-items: center;
+          gap: 10px;
           padding: 7px 14px;
           border-radius: var(--gr-radius-12, 12px);
           border: 1px solid var(--gr-border, #504945);
           background: color-mix(in srgb, var(--gr-surface-2, #32302f) 92%, transparent);
           color: var(--gr-text, #ebdbb2);
           pointer-events: auto;
+          font-family: inherit;
+        }
+        #${FALLBACK_BADGE_ID} .fp-hero-icon {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: var(--gr-text-2, #d5c4a1);
+          flex-shrink: 0;
+        }
+        #${FALLBACK_BADGE_ID} .fp-hero-text {
+          display: flex;
+          flex-direction: column;
         }
         #${FALLBACK_BADGE_ID} .fp-lbl {
           color: var(--gr-text-3, #a89984);
@@ -151,6 +203,18 @@ const PluginEntryPointMain = function () {
           font-variant-numeric: tabular-nums;
         }
       `;
+      let style = doc.getElementById(STYLE_ID);
+      if (style) {
+        if (sectionClass && style.dataset.fpSectionClass !== sectionClass) {
+          style.textContent = nextCss;
+          style.dataset.fpSectionClass = sectionClass;
+        }
+        return;
+      }
+      style = doc.createElement("style");
+      style.id = STYLE_ID;
+      if (sectionClass) style.dataset.fpSectionClass = sectionClass;
+      style.textContent = nextCss;
       (doc.head || doc.documentElement).appendChild(style);
     }
 
@@ -166,6 +230,31 @@ const PluginEntryPointMain = function () {
       return "First recorded play date";
     }
 
+    function isElementVisibleInPlayBar(el, doc) {
+      if (!el || !el.isConnected) return false;
+      const win = doc.defaultView || window;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return false;
+
+      let cur = el;
+      for (let i = 0; i < 6 && cur && cur.nodeType === 1; i++) {
+        const cs = win.getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.05) {
+          return false;
+        }
+        if (i > 0 && (cs.overflow === "hidden" || cs.overflow === "clip" || cs.overflowX === "hidden" || cs.overflowY === "hidden")) {
+          const pr = cur.getBoundingClientRect();
+          if (pr.width > 0 && pr.height > 0) {
+            if (rect.right > pr.right + 8 || rect.bottom > pr.bottom + 8 || rect.left < pr.left - 8 || rect.top < pr.top - 8) {
+              return false;
+            }
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+
     function mountDisplay(doc, appId, timestamp, source) {
       if (!doc || !timestamp) return false;
       const formatted = formatDate(timestamp);
@@ -174,62 +263,83 @@ const PluginEntryPointMain = function () {
       resolveSteamClasses();
       ensureStyles(doc);
 
-      if (statClasses?.GameStatsSection && statClasses?.GameStat) {
+      let anyPlayBarVisible = false;
+
+      if (USE_PLAY_BAR_MOUNT && statClasses?.GameStatsSection && statClasses?.GameStat) {
         const sections = doc.querySelectorAll(`.${statClasses.GameStatsSection}`);
         if (sections.length > 0) {
-          doc.getElementById(FALLBACK_BADGE_ID)?.remove();
           const tip = sourceTooltip(source);
 
           sections.forEach((section) => {
-            const existing = section.querySelector(`[${STAT_ATTR}]`);
-            if (existing && existing.getAttribute(STAT_ATTR) === String(appId) && existing.dataset.fpFormatted === formatted) {
-              return;
-            }
-            existing?.remove();
-
-            const stat = doc.createElement("div");
-            stat.setAttribute(STAT_ATTR, String(appId));
-            stat.dataset.fpFormatted = formatted;
-            stat.className = `${statClasses.GameStat} Panel`;
-            stat.title = tip;
-
-            const iconDiv = doc.createElement("div");
-            iconDiv.className = `${statClasses.GameStatIcon || ""} fp-icon-wrap`.trim();
-            iconDiv.innerHTML = CALENDAR_SVG;
-
-            const rightDiv = doc.createElement("div");
-            rightDiv.className = statClasses.GameStatRight || "";
-
-            const labelDiv = doc.createElement("div");
-            labelDiv.className = statClasses.PlayBarLabel || "";
-            labelDiv.textContent = "First Played";
-
-            const valDiv = doc.createElement("div");
-            valDiv.className = `${statClasses.PlayBarDetailLabel || ""} ${statClasses.LastPlayedInfo || ""}`.trim();
-            valDiv.textContent = formatted;
-
-            rightDiv.appendChild(labelDiv);
-            rightDiv.appendChild(valDiv);
-            stat.appendChild(iconDiv);
-            stat.appendChild(rightDiv);
-
-            const anchor = statClasses.LastPlayed ? section.querySelector(`.${statClasses.LastPlayed}`) : null;
-            if (anchor && anchor.parentNode === section) {
-              anchor.after(stat);
+            if (!section.isConnected) return;
+            const sRect = section.getBoundingClientRect();
+            if (sRect.width === 0 || sRect.height === 0) return;
+            if (sRect.width < 680 && section.children.length >= 4) {
+              section.dataset.fpCompact = "1";
             } else {
-              section.appendChild(stat);
+              delete section.dataset.fpCompact;
+            }
+            let stat = section.querySelector(`[${STAT_ATTR}]`);
+            if (
+              !stat ||
+              !stat.isConnected ||
+              stat.getAttribute(STAT_ATTR) !== String(appId) ||
+              stat.dataset.fpFormatted !== formatted
+            ) {
+              stat?.remove();
+
+              stat = doc.createElement("div");
+              stat.setAttribute(STAT_ATTR, String(appId));
+              stat.dataset.fpFormatted = formatted;
+              stat.className = `${statClasses.GameStat} Panel`;
+              stat.title = tip;
+
+              const iconDiv = doc.createElement("div");
+              iconDiv.className = `${statClasses.GameStatIcon || ""} fp-icon-wrap`.trim();
+              iconDiv.innerHTML = CALENDAR_SVG;
+
+              const rightDiv = doc.createElement("div");
+              rightDiv.className = statClasses.GameStatRight || "";
+
+              const labelDiv = doc.createElement("div");
+              labelDiv.className = statClasses.PlayBarLabel || "";
+              labelDiv.textContent = "First Played";
+
+              const valDiv = doc.createElement("div");
+              valDiv.className = `${statClasses.PlayBarDetailLabel || ""} ${statClasses.LastPlayedInfo || ""}`.trim();
+              valDiv.textContent = formatted;
+
+              rightDiv.appendChild(labelDiv);
+              rightDiv.appendChild(valDiv);
+              stat.appendChild(iconDiv);
+              stat.appendChild(rightDiv);
+
+              const anchor = statClasses.LastPlayed ? section.querySelector(`.${statClasses.LastPlayed}`) : null;
+              if (anchor && anchor.parentNode === section) {
+                anchor.after(stat);
+              } else {
+                section.appendChild(stat);
+              }
+            }
+
+            if (isElementVisibleInPlayBar(stat, doc)) {
+              anyPlayBarVisible = true;
             }
           });
-          return true;
         }
       }
 
+      if (anyPlayBarVisible || !USE_HERO_FALLBACK) {
+        doc.getElementById(FALLBACK_BADGE_ID)?.remove();
+        return anyPlayBarVisible;
+      }
+
       const heroSel = heroClasses?.TopCapsule ? `.${heroClasses.TopCapsule}` : HERO_FALLBACK_SELECTOR;
-      const hero = doc.querySelector(heroSel);
+      const hero = doc.querySelector(heroSel) || doc.querySelector(HERO_FALLBACK_SELECTOR);
       if (!hero) return false;
 
       const existingHero = doc.getElementById(FALLBACK_BADGE_ID);
-      if (existingHero && existingHero.dataset.fpApp === String(appId) && existingHero.dataset.fpFormatted === formatted) {
+      if (existingHero && existingHero.isConnected && existingHero.dataset.fpApp === String(appId) && existingHero.dataset.fpFormatted === formatted) {
         return true;
       }
       existingHero?.remove();
@@ -239,7 +349,10 @@ const PluginEntryPointMain = function () {
       badge.dataset.fpApp = String(appId);
       badge.dataset.fpFormatted = formatted;
       badge.title = sourceTooltip(source);
-      badge.innerHTML = `<span class="fp-lbl">First Played</span><span class="fp-val">${formatted}</span>`;
+      badge.innerHTML = `<span class="fp-hero-icon">${CALENDAR_SVG}</span><span class="fp-hero-text"><span class="fp-lbl">First Played</span><span class="fp-val">${formatted}</span></span>`;
+      if (getComputedStyle(hero).position === "static") {
+        hero.style.position = "relative";
+      }
       hero.appendChild(badge);
       return true;
     }
@@ -343,7 +456,7 @@ const PluginEntryPointMain = function () {
 
     function scheduleRemountChecks(doc, seq) {
       clearPendingTimers();
-      for (const delay of [60, 220, 600]) {
+      for (const delay of [60, 220, 600, 1200]) {
         pendingTimers.push(setTimeout(() => {
           if (seq !== navSeq || !cachedState?.found) return;
           if (detectAppIdFromRoute() !== cachedState.appId) return;
@@ -367,10 +480,7 @@ const PluginEntryPointMain = function () {
 
       if (!forceFetch && appId === currentAppId && cachedState?.appId === appId) {
         if (cachedState.found) {
-          const mounted = doc.querySelector(`[${STAT_ATTR}="${appId}"]`) || doc.getElementById(FALLBACK_BADGE_ID);
-          if (!mounted) {
-            mountDisplay(doc, appId, cachedState.timestamp, cachedState.source);
-          }
+          mountDisplay(doc, appId, cachedState.timestamp, cachedState.source);
         }
         return;
       }
@@ -385,7 +495,6 @@ const PluginEntryPointMain = function () {
         const mem = sessionCache.get(appId);
         cachedState = mem;
         if (mem.found) {
-          mountDisplay(doc, appId, mem.timestamp, mem.source);
           scheduleRemountChecks(doc, seq);
         }
         if (mem.source !== "achievement" && !checkedAchApps.has(appId)) {
@@ -563,6 +672,13 @@ const PluginEntryPointMain = function () {
         if (!doc?.body) return;
         attachRouterAndHeartbeat(doc);
       });
+
+      try {
+        const existing = window.g_PopupManager?.GetExistingPopup?.("SP Desktop_uid0");
+        if (existing?.m_popup?.document?.body) {
+          attachRouterAndHeartbeat(existing.m_popup.document);
+        }
+      } catch {}
 
       return {
         title: "First Played",

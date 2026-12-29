@@ -53,6 +53,8 @@ const PluginEntryPointMain = function () {
     let activeDoc = null;
     let currentAppId = null;
     let cachedState = null; // { appId, found, timestamp, source }
+    const sessionCache = new Map();
+    const checkedAchApps = new Set();
     let navSeq = 0;
     let unlistenHistory = null;
     let heartbeatTimer = null;
@@ -255,9 +257,14 @@ const PluginEntryPointMain = function () {
       return m ? parseInt(m[1], 10) : null;
     }
 
-    async function getEarliestAchievementTimestamp(appId) {
+    async function getEarliestAchievementTimestamp(appId, timeoutMs = 1500) {
       try {
-        const res = await window.SteamClient?.Apps?.GetMyAchievementsForApp?.(String(appId));
+        const fn = window.SteamClient?.Apps?.GetMyAchievementsForApp;
+        if (typeof fn !== "function") return 0;
+        const res = await Promise.race([
+          fn(String(appId)),
+          new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+        ]);
         const list = res?.data?.rgAchievements;
         if (!Array.isArray(list)) return 0;
         let earliest = 0;
@@ -320,40 +327,70 @@ const PluginEntryPointMain = function () {
       clearPendingTimers();
       clearMounted(doc);
 
+      if (!forceFetch && sessionCache.has(appId)) {
+        const mem = sessionCache.get(appId);
+        cachedState = mem;
+        if (mem.found) {
+          mountDisplay(doc, appId, mem.timestamp, mem.source);
+          scheduleRemountChecks(doc, seq);
+        }
+        return;
+      }
+
       try {
         const overview = window.appStore?.GetAppOverviewByAppID?.(appId);
         const lastPlayed = overview?.rt_last_time_played || 0;
-        const earliestAch = await getEarliestAchievementTimestamp(appId);
-        if (seq !== navSeq) return;
 
-        let candidateTs = 0;
-        let candidateSource = "last_played";
-        if (earliestAch > 0 && (lastPlayed <= 0 || earliestAch < lastPlayed)) {
-          candidateTs = earliestAch;
-          candidateSource = "achievement";
-        } else if (lastPlayed > 0) {
-          candidateTs = lastPlayed;
-          candidateSource = "last_played";
-        }
-
-        const res = await callBackend("SyncFirstPlayed", {
+        // Fast path: sync & render immediately from saved record / rt_last_time_played without blocking on achievements
+        const fastRes = await callBackend("SyncFirstPlayed", {
           app_id: String(appId),
-          timestamp: candidateTs,
-          source: candidateSource,
+          timestamp: lastPlayed > 0 ? lastPlayed : 0,
+          source: "last_played",
         });
         if (seq !== navSeq) return;
 
-        if (res?.success && res?.found && res?.data?.timestamp) {
+        if (fastRes?.success && fastRes?.found && fastRes?.data?.timestamp) {
           cachedState = {
             appId,
             found: true,
-            timestamp: res.data.timestamp,
-            source: res.data.source || candidateSource,
+            timestamp: fastRes.data.timestamp,
+            source: fastRes.data.source || "last_played",
           };
+          sessionCache.set(appId, cachedState);
           mountDisplay(doc, appId, cachedState.timestamp, cachedState.source);
           scheduleRemountChecks(doc, seq);
         } else {
           cachedState = { appId, found: false };
+          sessionCache.set(appId, cachedState);
+        }
+
+        // Non-blocking background achievement backfill (only once per app, skipped if already from achievement)
+        if (cachedState?.source !== "achievement" && !checkedAchApps.has(appId)) {
+          checkedAchApps.add(appId);
+          getEarliestAchievementTimestamp(appId, 1500).then(async (earliestAch) => {
+            if (!earliestAch || earliestAch <= 0) return;
+            if (cachedState?.found && earliestAch >= cachedState.timestamp) return;
+
+            const achRes = await callBackend("SyncFirstPlayed", {
+              app_id: String(appId),
+              timestamp: earliestAch,
+              source: "achievement",
+            });
+            if (achRes?.success && achRes?.found && achRes?.data?.timestamp) {
+              const updated = {
+                appId,
+                found: true,
+                timestamp: achRes.data.timestamp,
+                source: achRes.data.source || "achievement",
+              };
+              sessionCache.set(appId, updated);
+              if (currentAppId === appId) {
+                cachedState = updated;
+                clearMounted(doc);
+                mountDisplay(doc, appId, updated.timestamp, updated.source);
+              }
+            }
+          }).catch(() => {});
         }
       } catch (err) {
         console.error("[First Played]", err);
@@ -465,6 +502,8 @@ const PluginEntryPointMain = function () {
               onClick: async () => {
                 try {
                   await callBackend("ClearRecords");
+                  sessionCache.clear();
+                  checkedAchApps.clear();
                   cachedState = null;
                   if (activeDoc) clearMounted(activeDoc);
                   setStatus("All saved First Played records cleared.");
@@ -486,8 +525,7 @@ const PluginEntryPointMain = function () {
 
     const plugin = api.definePlugin(() => {
       api.Millennium.AddWindowCreateHook?.((ctx) => {
-        if (!ctx.m_strName?.startsWith("SP ")) return;
-        if (ctx.m_strName.includes("BPM")) return;
+        if (!ctx.m_strName?.startsWith("SP Desktop_uid")) return;
         const doc = ctx.m_popup?.document;
         if (!doc?.body) return;
         attachRouterAndHeartbeat(doc);

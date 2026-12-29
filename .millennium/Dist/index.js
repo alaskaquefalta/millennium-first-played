@@ -257,16 +257,25 @@ const PluginEntryPointMain = function () {
       return m ? parseInt(m[1], 10) : null;
     }
 
-    async function getEarliestAchievementTimestamp(appId, timeoutMs = 1500) {
+    async function getEarliestAchievementTimestamp(appId, timeoutMs = 6000) {
       try {
         const fn = window.SteamClient?.Apps?.GetMyAchievementsForApp;
-        if (typeof fn !== "function") return 0;
+        if (typeof fn !== "function") return { ok: false, earliest: 0 };
+
         const res = await Promise.race([
           fn(String(appId)),
-          new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+          new Promise((resolve) => setTimeout(() => resolve({ __timeout: true }), timeoutMs)),
         ]);
+
+        if (!res || res.__timeout) {
+          return { ok: false, earliest: 0 };
+        }
+
         const list = res?.data?.rgAchievements;
-        if (!Array.isArray(list)) return 0;
+        if (!Array.isArray(list)) {
+          return { ok: false, earliest: 0 };
+        }
+
         let earliest = 0;
         for (const ach of list) {
           if (ach?.bAchieved && ach?.rtUnlocked > 0) {
@@ -275,10 +284,55 @@ const PluginEntryPointMain = function () {
             }
           }
         }
-        return earliest;
+        return { ok: true, earliest };
       } catch {
-        return 0;
+        return { ok: false, earliest: 0 };
       }
+    }
+
+    function runAchievementBackfill(doc, appId) {
+      if (checkedAchApps.has(appId)) return;
+      checkedAchApps.add(appId);
+
+      // Kick Steam to hydrate app details/achievements in the background if not loaded yet
+      try {
+        window.appDetailsStore?.RequestAppDetails?.(appId);
+      } catch {}
+
+      getEarliestAchievementTimestamp(appId, 6000).then(async ({ ok, earliest }) => {
+        if (!ok) {
+          // Timed out or not ready yet — allow retry next time this game is opened
+          checkedAchApps.delete(appId);
+          return;
+        }
+        if (!earliest || earliest <= 0) return;
+
+        const prev = sessionCache.get(appId);
+        if (prev?.found && prev.source === "achievement" && earliest >= prev.timestamp) return;
+        if (prev?.found && earliest >= prev.timestamp) return;
+
+        const achRes = await callBackend("SyncFirstPlayed", {
+          app_id: String(appId),
+          timestamp: earliest,
+          source: "achievement",
+        });
+        if (achRes?.success && achRes?.found && achRes?.data?.timestamp) {
+          const updated = {
+            appId,
+            found: true,
+            timestamp: achRes.data.timestamp,
+            source: achRes.data.source || "achievement",
+          };
+          sessionCache.set(appId, updated);
+          if (currentAppId === appId) {
+            cachedState = updated;
+            clearMounted(doc);
+            mountDisplay(doc, appId, updated.timestamp, updated.source);
+          }
+        }
+      }).catch(() => {
+        checkedAchApps.delete(appId);
+      });
     }
 
     function clearPendingTimers() {
@@ -334,6 +388,9 @@ const PluginEntryPointMain = function () {
           mountDisplay(doc, appId, mem.timestamp, mem.source);
           scheduleRemountChecks(doc, seq);
         }
+        if (mem.source !== "achievement" && !checkedAchApps.has(appId)) {
+          runAchievementBackfill(doc, appId);
+        }
         return;
       }
 
@@ -341,7 +398,7 @@ const PluginEntryPointMain = function () {
         const overview = window.appStore?.GetAppOverviewByAppID?.(appId);
         const lastPlayed = overview?.rt_last_time_played || 0;
 
-        // Fast path: sync & render immediately from saved record / rt_last_time_played without blocking on achievements
+        // Fast path: sync & render immediately from saved record / rt_last_time_played without blocking
         const fastRes = await callBackend("SyncFirstPlayed", {
           app_id: String(appId),
           timestamp: lastPlayed > 0 ? lastPlayed : 0,
@@ -364,33 +421,9 @@ const PluginEntryPointMain = function () {
           sessionCache.set(appId, cachedState);
         }
 
-        // Non-blocking background achievement backfill (only once per app, skipped if already from achievement)
-        if (cachedState?.source !== "achievement" && !checkedAchApps.has(appId)) {
-          checkedAchApps.add(appId);
-          getEarliestAchievementTimestamp(appId, 1500).then(async (earliestAch) => {
-            if (!earliestAch || earliestAch <= 0) return;
-            if (cachedState?.found && earliestAch >= cachedState.timestamp) return;
-
-            const achRes = await callBackend("SyncFirstPlayed", {
-              app_id: String(appId),
-              timestamp: earliestAch,
-              source: "achievement",
-            });
-            if (achRes?.success && achRes?.found && achRes?.data?.timestamp) {
-              const updated = {
-                appId,
-                found: true,
-                timestamp: achRes.data.timestamp,
-                source: achRes.data.source || "achievement",
-              };
-              sessionCache.set(appId, updated);
-              if (currentAppId === appId) {
-                cachedState = updated;
-                clearMounted(doc);
-                mountDisplay(doc, appId, updated.timestamp, updated.source);
-              }
-            }
-          }).catch(() => {});
+        // Prefer earliest unlocked achievement date in the background (non-blocking, retryable on timeout)
+        if (cachedState?.source !== "achievement") {
+          runAchievementBackfill(doc, appId);
         }
       } catch (err) {
         console.error("[First Played]", err);

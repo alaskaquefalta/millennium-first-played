@@ -1,3 +1,6 @@
+first_played.json
+secrets.json
+*.tmp
 backend/first_played.json
 backend/*.tmp
 backend/secrets.json

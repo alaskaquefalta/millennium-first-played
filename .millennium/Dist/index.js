@@ -255,7 +255,7 @@ const PluginEntryPointMain = function () {
               children: "Clear",
             }),
           }),
-          status && jsx.jsx("div", { style: { fontSize: "12px", color: "#a89984", paddingTop: "8px" }, children: status }),
+          status && jsx.jsx("div", { style: { fontSize: "12px", color: "var(--gr-text-3, #a89984)", paddingTop: "8px", lineHeight: "1.4", overflowWrap: "anywhere" }, children: status }),
         ],
       });
     };

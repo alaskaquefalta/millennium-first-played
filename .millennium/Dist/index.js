@@ -41,7 +41,9 @@ const PluginEntryPointMain = function () {
     const CONTAINER_SELECTOR = ".NZMJ6g2iVnFsOOp-lDmIP";
 
     let currentAppId = null;
-    let observer = null;
+    let inFlightAppId = null;
+    let lastResult = null;
+    let pollTimer = null;
 
     function formatDateBR(unixSeconds) {
       if (!unixSeconds || unixSeconds <= 0) return null;
@@ -150,14 +152,25 @@ const PluginEntryPointMain = function () {
       const active = getActiveApp(doc);
       if (!active) {
         currentAppId = null;
+        lastResult = null;
         return;
       }
 
       const { appId, container } = active;
-      if (appId === currentAppId && doc.getElementById(BADGE_ID)) {
+      if (appId === currentAppId) {
+        if (lastResult && !doc.getElementById(BADGE_ID)) {
+          renderBadge(doc, container, lastResult.timestamp, lastResult.source);
+        }
         return;
       }
+      if (inFlightAppId === appId) {
+        return;
+      }
+
+      inFlightAppId = appId;
       currentAppId = appId;
+      lastResult = null;
+      removeBadge(doc);
 
       try {
         const overview = window.appStore?.GetAppOverviewByAppID?.(appId);
@@ -199,12 +212,13 @@ const PluginEntryPointMain = function () {
         }
 
         if (currentAppId === appId && timestamp) {
+          lastResult = { timestamp, source };
           renderBadge(doc, container, timestamp, source);
-        } else if (currentAppId === appId) {
-          removeBadge(doc);
         }
       } catch (err) {
         console.error("[First Played]", err);
+      } finally {
+        if (inFlightAppId === appId) inFlightAppId = null;
       }
     }
 
@@ -267,9 +281,8 @@ const PluginEntryPointMain = function () {
         if (!doc?.body) return;
 
         ensureStyles(doc);
-        if (observer) observer.disconnect();
-        observer = new MutationObserver(() => updateForDocument(doc));
-        observer.observe(doc.body, { childList: true, subtree: true });
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(() => updateForDocument(doc), 500);
         updateForDocument(doc);
       });
 

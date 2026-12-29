@@ -1,0 +1,4 @@
+backend/first_played.json
+backend/*.tmp
+backend/secrets.json
+.DS_Store
